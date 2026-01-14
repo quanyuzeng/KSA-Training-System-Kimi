@@ -1,0 +1,160 @@
+version: '3.8'
+
+services:
+  # MySQL数据库
+  mysql:
+    image: mysql:8.0
+    container_name: tcms-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: rootpassword
+      MYSQL_DATABASE: tcms_db
+      MYSQL_USER: tcms_user
+      MYSQL_PASSWORD: tcms_password
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./mysql/init:/docker-entrypoint-initdb.d
+    command: --default-authentication-plugin=mysql_native_password
+
+  # Redis缓存
+  redis:
+    image: redis:7-alpine
+    container_name: tcms-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes
+
+  # Django后端
+  backend:
+    build:
+      context: ../backend
+      dockerfile: ../docker/Dockerfile.backend
+    container_name: tcms-backend
+    restart: unless-stopped
+    environment:
+      - DJANGO_ENV=production
+      - SECRET_KEY=your-super-secret-key-change-this
+      - DB_NAME=tcms_db
+      - DB_USER=tcms_user
+      - DB_PASSWORD=tcms_password
+      - DB_HOST=mysql
+      - DB_PORT=3306
+      - REDIS_URL=redis://redis:6379/1
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://redis:6379/0
+      - EMAIL_HOST=smtp.example.com
+      - EMAIL_PORT=587
+      - EMAIL_USE_TLS=True
+      - EMAIL_HOST_USER=noreply@example.com
+      - EMAIL_HOST_PASSWORD=emailpassword
+      - FRONTEND_URL=http://localhost
+      - ALLOWED_HOSTS=localhost,127.0.0.1,your-domain.com
+    ports:
+      - "8000:8000"
+    volumes:
+      - ../backend:/app
+      - media_files:/app/media
+      - static_files:/app/staticfiles
+    depends_on:
+      - mysql
+      - redis
+    command: >
+      sh -c "python manage.py migrate &&
+             python manage.py collectstatic --noinput &&
+             python manage.py runserver 0.0.0.0:8000"
+
+  # Celery Worker
+  celery-worker:
+    build:
+      context: ../backend
+      dockerfile: ../docker/Dockerfile.backend
+    container_name: tcms-celery-worker
+    restart: unless-stopped
+    environment:
+      - DJANGO_ENV=production
+      - SECRET_KEY=your-super-secret-key-change-this
+      - DB_NAME=tcms_db
+      - DB_USER=tcms_user
+      - DB_PASSWORD=tcms_password
+      - DB_HOST=mysql
+      - DB_PORT=3306
+      - REDIS_URL=redis://redis:6379/1
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://redis:6379/0
+    volumes:
+      - ../backend:/app
+    depends_on:
+      - mysql
+      - redis
+    command: celery -A tcms worker -l info
+
+  # Celery Beat
+  celery-beat:
+    build:
+      context: ../backend
+      dockerfile: ../docker/Dockerfile.backend
+    container_name: tcms-celery-beat
+    restart: unless-stopped
+    environment:
+      - DJANGO_ENV=production
+      - SECRET_KEY=your-super-secret-key-change-this
+      - DB_NAME=tcms_db
+      - DB_USER=tcms_user
+      - DB_PASSWORD=tcms_password
+      - DB_HOST=mysql
+      - DB_PORT=3306
+      - REDIS_URL=redis://redis:6379/1
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://redis:6379/0
+    volumes:
+      - ../backend:/app
+    depends_on:
+      - mysql
+      - redis
+    command: celery -A tcms beat -l info
+
+  # Vue.js前端
+  frontend:
+    build:
+      context: ../frontend
+      dockerfile: ../docker/Dockerfile.frontend
+    container_name: tcms-frontend
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    volumes:
+      - ../frontend:/app
+      - /app/node_modules
+    depends_on:
+      - backend
+
+  # Nginx反向代理
+  nginx:
+    image: nginx:alpine
+    container_name: tcms-nginx
+    restart: unless-stopped
+    ports:
+      - "443:443"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf
+      - ./nginx/ssl:/etc/nginx/ssl
+      - static_files:/var/www/static
+      - media_files:/var/www/media
+    depends_on:
+      - backend
+      - frontend
+
+volumes:
+  mysql_data:
+  redis_data:
+  media_files:
+  static_files:
+
+networks:
+  default:
+    name: tcms-network
